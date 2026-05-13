@@ -7,7 +7,7 @@ export default defineConfig({
   retries: process.env.CI ? 2 : 0,
   reporter: "html",
   use: {
-    baseURL: "http://localhost:3100",
+    baseURL: "http://127.0.0.1:3100",
     trace: "on-first-retry",
   },
   webServer: {
@@ -32,7 +32,12 @@ export default defineConfig({
       use: {
         ...devices["Desktop Chrome"],
         launchOptions: {
-          args: ["--no-proxy-server", "--proxy-bypass-list=<-loopback>"],
+          args: [
+            "--no-proxy-server",
+            "--proxy-server=direct://",
+            "--proxy-bypass-list=<-loopback>",
+            "--host-resolver-rules=MAP localhost 127.0.0.1",
+          ],
         },
       },
     },
