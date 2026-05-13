@@ -5,6 +5,7 @@ import { and, count, desc, eq, gte, inArray, isNull } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 
 import {
+  avatarConfig,
   characters,
   checklistItems,
   questCompletions,
@@ -15,6 +16,7 @@ import {
   tags,
   taskTags,
   users,
+  type AvatarConfigRow,
   type Character,
   type ChecklistItem,
   type Quest,
@@ -25,12 +27,13 @@ import { recalculateSkills } from "@/app/skills/actions";
 import { getDb } from "@/db";
 import {
   applyDamage,
-  applyTotalXp,
   getDailyMissDamage,
   getHabitClickRewards,
   getHabitNegativeDamage,
-  getQuestRewards,
+  getQuestRewardsWithJitter,
 } from "@/lib/gamification";
+import { MISS_DAMAGE_BY_DIFFICULTY } from "@/lib/balance";
+import { applyTotalXp } from "@/lib/leveling";
 import { isDailyDue, updateStreakAfterComplete, updateStreakAfterMiss } from "@/lib/schedule";
 import { getSkillRouteXp } from "@/lib/skills";
 import type { CreateQuestInput, UpdateQuestInput } from "@/lib/validations/quest";
@@ -50,9 +53,7 @@ export type ActionResult<T = void> =
 
 // ─── Quest CRUD ───────────────────────────────────────────────────────────────
 
-export async function createQuestAction(
-  input: CreateQuestInput,
-): Promise<ActionResult> {
+export async function createQuestAction(input: CreateQuestInput): Promise<ActionResult> {
   try {
     const { userId } = await ensureQuestUser();
     const db = getDb();
@@ -86,9 +87,7 @@ export async function createQuestAction(
   }
 }
 
-export async function updateQuestAction(
-  input: UpdateQuestInput,
-): Promise<ActionResult> {
+export async function updateQuestAction(input: UpdateQuestInput): Promise<ActionResult> {
   try {
     const { userId } = await ensureQuestUser();
     const db = getDb();
@@ -135,7 +134,24 @@ export async function completeQuestAction(questId: string): Promise<ActionResult
     if (quest.completedToday) return { ok: true };
 
     const completedAt = new Date();
-    const rewards = getQuestRewards(quest.difficulty);
+
+    // Apply active class skill bonus (Iron Will: +50% XP)
+    let xpMultiplier = 1;
+    if (character.activeClassSkill === "iron_will") {
+      xpMultiplier = 1.5;
+      await db
+        .update(characters)
+        .set({ activeClassSkill: null, updatedAt: new Date() })
+        .where(eq(characters.userId, userId));
+    }
+
+    const streak = quest.type === "daily" ? quest.streak : 0;
+    const rawRewards = getQuestRewardsWithJitter(quest.difficulty, streak);
+    const rewards = {
+      xp: Math.round(rawRewards.xp * xpMultiplier),
+      gold: rawRewards.gold,
+    };
+
     const streakUpdate = updateStreakAfterComplete(quest.streak, quest.longestStreak);
 
     const [completion] = await db
@@ -301,14 +317,21 @@ export async function clickHabitAction(
       await recalculateSkills(userId);
     } else {
       const damage = getHabitNegativeDamage(clickCount, quest.difficulty);
+      const newHp = applyDamage(character.health, damage);
+
       await db
         .update(quests)
         .set({ counterDown: quest.counterDown + 1, updatedAt: new Date() })
         .where(eq(quests.id, questId));
-      await db
-        .update(characters)
-        .set({ health: applyDamage(character.health, damage), updatedAt: new Date() })
-        .where(eq(characters.userId, userId));
+
+      if (newHp <= 0 && !character.pendingDeath) {
+        await handleDeath(userId, character);
+      } else {
+        await db
+          .update(characters)
+          .set({ health: newHp, updatedAt: new Date() })
+          .where(eq(characters.userId, userId));
+      }
     }
 
     revalidatePath("/dashboard");
@@ -321,10 +344,7 @@ export async function clickHabitAction(
 
 // ─── Tags ─────────────────────────────────────────────────────────────────────
 
-export async function createTagAction(
-  name: string,
-  color: string,
-): Promise<ActionResult<Tag>> {
+export async function createTagAction(name: string, color: string): Promise<ActionResult<Tag>> {
   try {
     const { userId } = await ensureQuestUser();
     const db = getDb();
@@ -347,9 +367,7 @@ export async function deleteTagAction(tagId: string): Promise<ActionResult> {
     const { userId } = await ensureQuestUser();
     const db = getDb();
 
-    await db
-      .delete(tags)
-      .where(and(eq(tags.id, tagId), eq(tags.userId, userId)));
+    await db.delete(tags).where(and(eq(tags.id, tagId), eq(tags.userId, userId)));
 
     revalidatePath("/dashboard");
     return { ok: true };
@@ -490,7 +508,7 @@ export async function getQuestBoard(userId: string) {
     .where(eq(characters.userId, userId))
     .limit(1);
 
-  const [activeQuests, activeSkills, userTags] = await Promise.all([
+  const [activeQuests, activeSkills, userTags, avatar] = await Promise.all([
     db
       .select()
       .from(quests)
@@ -502,15 +520,13 @@ export async function getQuestBoard(userId: string) {
       .where(and(eq(skills.userId, userId), eq(skills.status, "active")))
       .orderBy(desc(skills.updatedAt)),
     db.select().from(tags).where(eq(tags.userId, userId)).orderBy(tags.name),
+    db.select().from(avatarConfig).where(eq(avatarConfig.userId, userId)).limit(1),
   ]);
 
   const questIds = activeQuests.map((q) => q.id);
 
   const [routes, questTagRows, questChecklistItems] = await Promise.all([
-    db
-      .select()
-      .from(questSkillRewards)
-      .where(eq(questSkillRewards.userId, userId)),
+    db.select().from(questSkillRewards).where(eq(questSkillRewards.userId, userId)),
     questIds.length > 0
       ? db
           .select({ questId: taskTags.questId, tag: tags })
@@ -553,7 +569,13 @@ export async function getQuestBoard(userId: string) {
     };
   });
 
-  return { character, quests: questsWithRelations, skills: activeSkills, tags: userTags };
+  return {
+    character,
+    quests: questsWithRelations,
+    skills: activeSkills,
+    tags: userTags,
+    avatar: avatar[0] ?? null,
+  };
 }
 
 export async function getCurrentQuestBoard() {
@@ -564,6 +586,7 @@ export async function getCurrentQuestBoard() {
     quests: board.quests,
     skills: board.skills,
     tags: board.tags,
+    avatar: board.avatar,
   };
 }
 
@@ -603,7 +626,11 @@ export async function resetAllDailies(): Promise<{ usersProcessed: number }> {
       const missedDailies = dueDailies.filter((d) => !d.completedToday);
       const completedDailies = dueDailies.filter((d) => d.completedToday);
 
-      const damage = getDailyMissDamage(missedDailies.length);
+      // Scale damage by difficulty instead of a flat amount
+      const totalDamage = missedDailies.reduce(
+        (sum, d) => sum + MISS_DAMAGE_BY_DIFFICULTY[d.difficulty],
+        0,
+      );
 
       await Promise.all([
         ...missedDailies.map((d) => {
@@ -621,16 +648,42 @@ export async function resetAllDailies(): Promise<{ usersProcessed: number }> {
         ),
       ]);
 
-      if (damage > 0) {
-        await db
-          .update(characters)
-          .set({ health: applyDamage(character.health, damage), updatedAt: new Date() })
-          .where(eq(characters.userId, user.id));
+      if (totalDamage > 0 && !character.pendingDeath) {
+        const newHp = applyDamage(character.health, totalDamage);
+        if (newHp <= 0) {
+          await handleDeath(user.id, character);
+        } else {
+          await db
+            .update(characters)
+            .set({ health: newHp, updatedAt: new Date() })
+            .where(eq(characters.userId, user.id));
+        }
       }
     }),
   );
 
   return { usersProcessed: allUsers.length };
+}
+
+// ─── Death ────────────────────────────────────────────────────────────────────
+
+async function handleDeath(userId: string, character: Character) {
+  const db = getDb();
+
+  // Lose 1 level (floor at 1), all gold, reset HP; flag pending death screen
+  const newLevel = Math.max(1, character.level - 1);
+  await db
+    .update(characters)
+    .set({
+      health: character.maxHealth,
+      gold: 0,
+      level: newLevel,
+      xp: 0,
+      deathCount: character.deathCount + 1,
+      pendingDeath: true,
+      updatedAt: new Date(),
+    })
+    .where(eq(characters.userId, userId));
 }
 
 // ─── Internals ────────────────────────────────────────────────────────────────
@@ -639,16 +692,10 @@ async function setTaskTagsById(questId: string, tagIds: string[]) {
   const db = getDb();
   await db.delete(taskTags).where(eq(taskTags.questId, questId));
   if (tagIds.length === 0) return;
-  await db
-    .insert(taskTags)
-    .values(tagIds.map((tagId) => ({ questId, tagId })));
+  await db.insert(taskTags).values(tagIds.map((tagId) => ({ questId, tagId })));
 }
 
-async function setQuestSkillRoute(
-  userId: string,
-  questId: string,
-  skillId?: string,
-) {
+async function setQuestSkillRoute(userId: string, questId: string, skillId?: string) {
   const db = getDb();
   await db
     .delete(questSkillRewards)
@@ -664,17 +711,10 @@ async function setQuestSkillRoute(
   const [skill] = await db
     .select()
     .from(skills)
-    .where(
-      and(
-        eq(skills.id, skillId),
-        eq(skills.userId, userId),
-        eq(skills.status, "active"),
-      ),
-    )
+    .where(and(eq(skills.id, skillId), eq(skills.userId, userId), eq(skills.status, "active")))
     .limit(1);
 
   if (!skill) throw new Error("Skill not found.");
-
   await db.insert(questSkillRewards).values({ questId, skillId, userId, weight: 100 });
 }
 
@@ -688,12 +728,7 @@ async function awardSkillXp(
   const [route] = await db
     .select()
     .from(questSkillRewards)
-    .where(
-      and(
-        eq(questSkillRewards.userId, userId),
-        eq(questSkillRewards.questId, questId),
-      ),
-    )
+    .where(and(eq(questSkillRewards.userId, userId), eq(questSkillRewards.questId, questId)))
     .limit(1);
 
   if (!route) return;
@@ -701,13 +736,7 @@ async function awardSkillXp(
   const [skill] = await db
     .select()
     .from(skills)
-    .where(
-      and(
-        eq(skills.id, route.skillId),
-        eq(skills.userId, userId),
-        eq(skills.status, "active"),
-      ),
-    )
+    .where(and(eq(skills.id, route.skillId), eq(skills.userId, userId), eq(skills.status, "active")))
     .limit(1);
 
   if (!skill) return;
@@ -715,12 +744,7 @@ async function awardSkillXp(
   const xpAwarded = getSkillRouteXp(questXp, route.weight);
   if (xpAwarded <= 0) return;
 
-  await db.insert(skillXpEvents).values({
-    questCompletionId,
-    skillId: route.skillId,
-    userId,
-    xpAwarded,
-  });
+  await db.insert(skillXpEvents).values({ questCompletionId, skillId: route.skillId, userId, xpAwarded });
 }
 
 async function recalculateCharacterRewards(userId: string, character: Character) {
@@ -728,20 +752,25 @@ async function recalculateCharacterRewards(userId: string, character: Character)
   const completions = await db
     .select()
     .from(questCompletions)
-    .where(
-      and(
-        eq(questCompletions.userId, userId),
-        isNull(questCompletions.revertedAt),
-      ),
-    );
+    .where(and(eq(questCompletions.userId, userId), isNull(questCompletions.revertedAt)));
 
   const totalXp = completions.reduce((sum, c) => sum + c.xpAwarded, 0);
   const gold = completions.reduce((sum, c) => sum + c.goldAwarded, 0);
   const progress = applyTotalXp(totalXp);
 
+  const prevLevel = character.level;
+  const leveledUp = progress.level > prevLevel;
+
   await db
     .update(characters)
-    .set({ level: progress.level, xp: progress.xp, gold, health: character.health, updatedAt: new Date() })
+    .set({
+      level: progress.level,
+      xp: progress.xp,
+      gold,
+      health: character.health,
+      pendingLevelUp: leveledUp ? true : character.pendingLevelUp,
+      updatedAt: new Date(),
+    })
     .where(eq(characters.userId, userId));
 }
 
