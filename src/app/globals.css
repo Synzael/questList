@@ -1,0 +1,90 @@
+@import "tailwindcss";
+
+:root {
+  --background: #fff8ef;
+  --foreground: #2d2118;
+  --card: #fffaf3;
+  --card-foreground: #2d2118;
+  --popover: #fffaf3;
+  --popover-foreground: #2d2118;
+  --primary: #8a4f2a;
+  --primary-foreground: #fff8ef;
+  --secondary: #e7cfa9;
+  --secondary-foreground: #352317;
+  --muted: #efe1cc;
+  --muted-foreground: #725f4e;
+  --accent: #34715f;
+  --accent-foreground: #f7fff9;
+  --destructive: #a83f39;
+  --destructive-foreground: #fff8ef;
+  --border: #dec8aa;
+  --input: #dec8aa;
+  --ring: #b36b33;
+  --radius: 0.5rem;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #18120d;
+    --foreground: #f5eadc;
+    --card: #21170f;
+    --card-foreground: #f5eadc;
+    --popover: #21170f;
+    --popover-foreground: #f5eadc;
+    --primary: #e5a15f;
+    --primary-foreground: #241406;
+    --secondary: #3b2a1d;
+    --secondary-foreground: #f1dfc9;
+    --muted: #2a1f17;
+    --muted-foreground: #c9ae91;
+    --accent: #76b29f;
+    --accent-foreground: #0f211b;
+    --destructive: #ee7a70;
+    --destructive-foreground: #2b100e;
+    --border: #4b3829;
+    --input: #4b3829;
+    --ring: #e5a15f;
+  }
+}
+
+* {
+  border-color: var(--border);
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  min-height: 100vh;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--primary) 30%, transparent);
+}
