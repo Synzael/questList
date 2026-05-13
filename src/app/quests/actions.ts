@@ -7,11 +7,16 @@ import { revalidatePath } from "next/cache";
 import {
   characters,
   questCompletions,
+  questSkillRewards,
   quests,
+  skills,
+  skillXpEvents,
   users,
   type Character,
   type Quest,
+  type Skill,
 } from "@/db/schema";
+import { recalculateSkills } from "@/app/skills/actions";
 import { getDb } from "@/db";
 import {
   applyDamage,
@@ -19,6 +24,7 @@ import {
   getDailyMissDamage,
   getQuestRewards,
 } from "@/lib/gamification";
+import { getSkillRouteXp } from "@/lib/skills";
 import {
   createQuestSchema,
   questIdSchema,
@@ -32,6 +38,7 @@ export async function createQuest(formData: FormData) {
     type: formData.get("type"),
     difficulty: formData.get("difficulty"),
     dueDate: formData.get("dueDate") || undefined,
+    skillId: formData.get("skillId") || undefined,
   });
 
   if (!parsed.success) {
@@ -43,14 +50,21 @@ export async function createQuest(formData: FormData) {
   const { userId } = await ensureQuestUser();
   const db = getDb();
 
-  await db.insert(quests).values({
-    userId,
-    title: parsed.data.title,
-    notes: parsed.data.notes,
-    type: parsed.data.type,
-    difficulty: parsed.data.difficulty,
-    dueDate: parsed.data.dueDate,
-  });
+  const [quest] = await db
+    .insert(quests)
+    .values({
+      userId,
+      title: parsed.data.title,
+      notes: parsed.data.notes,
+      type: parsed.data.type,
+      difficulty: parsed.data.difficulty,
+      dueDate: parsed.data.dueDate,
+    })
+    .returning();
+
+  if (quest && parsed.data.skillId) {
+    await setQuestSkillRoute(userId, quest.id, parsed.data.skillId);
+  }
 
   revalidatePath("/dashboard");
 }
@@ -63,6 +77,7 @@ export async function updateQuest(formData: FormData) {
     type: formData.get("type"),
     difficulty: formData.get("difficulty"),
     dueDate: formData.get("dueDate") || undefined,
+    skillId: formData.get("skillId") || undefined,
   });
 
   if (!parsed.success) {
@@ -85,6 +100,8 @@ export async function updateQuest(formData: FormData) {
       updatedAt: new Date(),
     })
     .where(and(eq(quests.id, parsed.data.questId), eq(quests.userId, userId)));
+
+  await setQuestSkillRoute(userId, parsed.data.questId, parsed.data.skillId);
 
   revalidatePath("/dashboard");
 }
@@ -114,12 +131,19 @@ export async function completeQuest(formData: FormData) {
   const completedAt = new Date();
   const rewards = getQuestRewards(quest.difficulty);
 
-  await db.insert(questCompletions).values({
-    questId: quest.id,
-    userId,
-    xpAwarded: rewards.xp,
-    goldAwarded: rewards.gold,
-  });
+  const [completion] = await db
+    .insert(questCompletions)
+    .values({
+      questId: quest.id,
+      userId,
+      xpAwarded: rewards.xp,
+      goldAwarded: rewards.gold,
+    })
+    .returning();
+
+  if (completion) {
+    await awardSkillXp(userId, quest.id, completion.id, rewards.xp);
+  }
 
   await db
     .update(quests)
@@ -134,6 +158,7 @@ export async function completeQuest(formData: FormData) {
     .where(eq(quests.id, quest.id));
 
   await recalculateCharacterRewards(userId, character);
+  await recalculateSkills(userId);
 
   revalidatePath("/dashboard");
 }
@@ -179,6 +204,11 @@ export async function undoQuestCompletion(formData: FormData) {
     .where(eq(questCompletions.id, completion.id));
 
   await db
+    .update(skillXpEvents)
+    .set({ revertedAt: new Date() })
+    .where(eq(skillXpEvents.questCompletionId, completion.id));
+
+  await db
     .update(quests)
     .set({
       completedToday: false,
@@ -191,6 +221,7 @@ export async function undoQuestCompletion(formData: FormData) {
     .where(and(eq(quests.id, parsed.questId), eq(quests.userId, userId)));
 
   await recalculateCharacterRewards(userId, character);
+  await recalculateSkills(userId);
   revalidatePath("/dashboard");
 }
 
@@ -265,11 +296,128 @@ export async function getQuestBoard(userId: string) {
     .from(quests)
     .where(and(eq(quests.userId, userId), eq(quests.status, "active")))
     .orderBy(desc(quests.createdAt));
+  const activeSkills = await db
+    .select()
+    .from(skills)
+    .where(and(eq(skills.userId, userId), eq(skills.status, "active")))
+    .orderBy(desc(skills.updatedAt));
+  const routes = await db
+    .select()
+    .from(questSkillRewards)
+    .where(eq(questSkillRewards.userId, userId));
+  const skillMap = new Map(activeSkills.map((skill) => [skill.id, skill]));
+  const routeMap = new Map(routes.map((route) => [route.questId, route]));
+  const questsWithSkills = activeQuests.map((quest) => {
+    const route = routeMap.get(quest.id);
+
+    return {
+      ...quest,
+      skill: route ? (skillMap.get(route.skillId) ?? null) : null,
+      skillRoute: route ?? null,
+    };
+  });
 
   return {
     character,
-    quests: activeQuests,
+    quests: questsWithSkills,
+    skills: activeSkills,
   };
+}
+
+async function setQuestSkillRoute(
+  userId: string,
+  questId: string,
+  skillId?: string,
+) {
+  const db = getDb();
+
+  await db
+    .delete(questSkillRewards)
+    .where(
+      and(
+        eq(questSkillRewards.userId, userId),
+        eq(questSkillRewards.questId, questId),
+      ),
+    );
+
+  if (!skillId) {
+    return;
+  }
+
+  const [skill] = await db
+    .select()
+    .from(skills)
+    .where(
+      and(
+        eq(skills.id, skillId),
+        eq(skills.userId, userId),
+        eq(skills.status, "active"),
+      ),
+    )
+    .limit(1);
+
+  if (!skill) {
+    throw new Error("Skill not found.");
+  }
+
+  await db.insert(questSkillRewards).values({
+    questId,
+    skillId,
+    userId,
+    weight: 100,
+  });
+}
+
+async function awardSkillXp(
+  userId: string,
+  questId: string,
+  questCompletionId: string,
+  questXp: number,
+) {
+  const db = getDb();
+  const [route] = await db
+    .select()
+    .from(questSkillRewards)
+    .where(
+      and(
+        eq(questSkillRewards.userId, userId),
+        eq(questSkillRewards.questId, questId),
+      ),
+    )
+    .limit(1);
+
+  if (!route) {
+    return;
+  }
+
+  const [skill] = await db
+    .select()
+    .from(skills)
+    .where(
+      and(
+        eq(skills.id, route.skillId),
+        eq(skills.userId, userId),
+        eq(skills.status, "active"),
+      ),
+    )
+    .limit(1);
+
+  if (!skill) {
+    return;
+  }
+
+  const xpAwarded = getSkillRouteXp(questXp, route.weight);
+
+  if (xpAwarded <= 0) {
+    return;
+  }
+
+  await db.insert(skillXpEvents).values({
+    questCompletionId,
+    skillId: route.skillId,
+    userId,
+    xpAwarded,
+  });
 }
 
 async function recalculateCharacterRewards(
@@ -315,6 +463,7 @@ export async function getCurrentQuestBoard() {
   return {
     character: board.character ?? character,
     quests: board.quests,
+    skills: board.skills,
   };
 }
 
@@ -381,4 +530,7 @@ async function ensureQuestUser(): Promise<{
   return { userId: clerkUser.id, character: createdCharacter };
 }
 
-export type QuestBoardQuest = Quest;
+export type QuestBoardQuest = Quest & {
+  skill: Skill | null;
+  skillRoute: typeof questSkillRewards.$inferSelect | null;
+};

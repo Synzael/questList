@@ -15,6 +15,11 @@ export const createQuestSchema = z.object({
     .optional()
     .transform((value) => (value ? new Date(`${value}T12:00:00.000Z`) : null))
     .pipe(z.date().nullable()),
+  skillId: z
+    .string()
+    .uuid()
+    .optional()
+    .or(z.literal("").transform(() => undefined)),
 });
 
 export const updateQuestSchema = createQuestSchema.extend({

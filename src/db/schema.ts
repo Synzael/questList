@@ -29,6 +29,7 @@ export const questDifficulty = pgEnum("quest_difficulty", [
   "hard",
 ]);
 export const questStatus = pgEnum("quest_status", ["active", "archived"]);
+export const skillStatus = pgEnum("skill_status", ["active", "archived"]);
 
 export const characters = pgTable("characters", {
   id: uuid("id").defaultRandom().primaryKey(),
@@ -73,6 +74,43 @@ export const quests = pgTable("quests", {
     .notNull(),
 });
 
+export const skills = pgTable("skills", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  userId: text("user_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  color: text("color").default("#76b29f").notNull(),
+  icon: text("icon").default("sparkles").notNull(),
+  level: integer("level").default(1).notNull(),
+  xp: integer("xp").default(0).notNull(),
+  status: skillStatus("status").default("active").notNull(),
+  archivedAt: timestamp("archived_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true })
+    .defaultNow()
+    .notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true })
+    .defaultNow()
+    .notNull(),
+});
+
+export const questSkillRewards = pgTable("quest_skill_rewards", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  questId: uuid("quest_id")
+    .notNull()
+    .references(() => quests.id, { onDelete: "cascade" }),
+  skillId: uuid("skill_id")
+    .notNull()
+    .references(() => skills.id, { onDelete: "cascade" }),
+  userId: text("user_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  weight: integer("weight").default(100).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true })
+    .defaultNow()
+    .notNull(),
+});
+
 export const questCompletions = pgTable("quest_completions", {
   id: uuid("id").defaultRandom().primaryKey(),
   questId: uuid("quest_id")
@@ -89,11 +127,35 @@ export const questCompletions = pgTable("quest_completions", {
   revertedAt: timestamp("reverted_at", { withTimezone: true }),
 });
 
+export const skillXpEvents = pgTable("skill_xp_events", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  questCompletionId: uuid("quest_completion_id")
+    .notNull()
+    .references(() => questCompletions.id, { onDelete: "cascade" }),
+  skillId: uuid("skill_id")
+    .notNull()
+    .references(() => skills.id, { onDelete: "cascade" }),
+  userId: text("user_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  xpAwarded: integer("xp_awarded").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true })
+    .defaultNow()
+    .notNull(),
+  revertedAt: timestamp("reverted_at", { withTimezone: true }),
+});
+
 export type User = typeof users.$inferSelect;
 export type NewUser = typeof users.$inferInsert;
 export type Character = typeof characters.$inferSelect;
 export type NewCharacter = typeof characters.$inferInsert;
 export type Quest = typeof quests.$inferSelect;
 export type NewQuest = typeof quests.$inferInsert;
+export type Skill = typeof skills.$inferSelect;
+export type NewSkill = typeof skills.$inferInsert;
+export type QuestSkillReward = typeof questSkillRewards.$inferSelect;
+export type NewQuestSkillReward = typeof questSkillRewards.$inferInsert;
 export type QuestCompletion = typeof questCompletions.$inferSelect;
 export type NewQuestCompletion = typeof questCompletions.$inferInsert;
+export type SkillXpEvent = typeof skillXpEvents.$inferSelect;
+export type NewSkillXpEvent = typeof skillXpEvents.$inferInsert;

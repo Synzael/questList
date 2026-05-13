@@ -3,8 +3,9 @@ import { PlusCircle } from "lucide-react";
 import { createQuest } from "@/app/quests/actions";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import type { Skill } from "@/db/schema";
 
-export function CreateQuestForm() {
+export function CreateQuestForm({ skills }: { skills: Skill[] }) {
   return (
     <Card>
       <CardHeader>
@@ -88,6 +89,24 @@ export function CreateQuestForm() {
                 className="h-10 rounded-md border bg-background px-3 text-sm outline-none ring-offset-background focus-visible:ring-2 focus-visible:ring-ring"
               />
             </div>
+          </div>
+
+          <div className="grid gap-2">
+            <label htmlFor="skillId" className="text-sm font-medium">
+              Route XP
+            </label>
+            <select
+              id="skillId"
+              name="skillId"
+              className="h-10 rounded-md border bg-background px-3 text-sm outline-none ring-offset-background focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <option value="">Character only</option>
+              {skills.map((skill) => (
+                <option key={skill.id} value={skill.id}>
+                  {skill.name}
+                </option>
+              ))}
+            </select>
           </div>
 
           <Button type="submit" className="w-full sm:w-fit">

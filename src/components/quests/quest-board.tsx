@@ -17,6 +17,7 @@ import {
 } from "@/app/quests/actions";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import type { Skill } from "@/db/schema";
 import { getQuestRewards } from "@/lib/gamification";
 import type { QuestType } from "@/lib/validations/quest";
 import type { QuestBoardQuest } from "@/app/quests/actions";
@@ -47,7 +48,13 @@ const columns: Array<{
   },
 ];
 
-export function QuestBoard({ quests }: { quests: QuestBoardQuest[] }) {
+export function QuestBoard({
+  quests,
+  skills,
+}: {
+  quests: QuestBoardQuest[];
+  skills: Skill[];
+}) {
   return (
     <section className="grid gap-4 lg:grid-cols-3" aria-label="Quest board">
       {columns.map((column) => {
@@ -71,7 +78,7 @@ export function QuestBoard({ quests }: { quests: QuestBoardQuest[] }) {
                 </p>
               ) : (
                 columnQuests.map((quest) => (
-                  <QuestRow key={quest.id} quest={quest} />
+                  <QuestRow key={quest.id} quest={quest} skills={skills} />
                 ))
               )}
             </CardContent>
@@ -82,7 +89,13 @@ export function QuestBoard({ quests }: { quests: QuestBoardQuest[] }) {
   );
 }
 
-function QuestRow({ quest }: { quest: QuestBoardQuest }) {
+function QuestRow({
+  quest,
+  skills,
+}: {
+  quest: QuestBoardQuest;
+  skills: Skill[];
+}) {
   const rewards = getQuestRewards(quest.difficulty);
   const dueLabel = quest.dueDate
     ? new Intl.DateTimeFormat("en", {
@@ -129,6 +142,11 @@ function QuestRow({ quest }: { quest: QuestBoardQuest }) {
         {quest.streak > 0 ? (
           <span className="rounded-md border px-2 py-1">
             {quest.streak} streak
+          </span>
+        ) : null}
+        {quest.skill ? (
+          <span className="rounded-md border px-2 py-1">
+            {quest.skill.name}
           </span>
         ) : null}
         {lastCompletedLabel ? (
@@ -273,6 +291,27 @@ function QuestRow({ quest }: { quest: QuestBoardQuest }) {
                 className="h-9 rounded-md border bg-background px-2 text-sm outline-none ring-offset-background focus-visible:ring-2 focus-visible:ring-ring"
               />
             </div>
+          </div>
+          <div className="grid gap-1.5">
+            <label
+              htmlFor={`skillId-${quest.id}`}
+              className="text-xs font-medium"
+            >
+              Route XP
+            </label>
+            <select
+              id={`skillId-${quest.id}`}
+              name="skillId"
+              defaultValue={quest.skill?.id ?? ""}
+              className="h-9 rounded-md border bg-background px-2 text-sm outline-none ring-offset-background focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <option value="">Character only</option>
+              {skills.map((skill) => (
+                <option key={skill.id} value={skill.id}>
+                  {skill.name}
+                </option>
+              ))}
+            </select>
           </div>
           <Button type="submit" size="sm" className="w-full sm:w-fit">
             Save changes
