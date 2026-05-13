@@ -62,6 +62,9 @@ export const quests = pgTable("quests", {
   status: questStatus("status").default("active").notNull(),
   dueDate: timestamp("due_date", { withTimezone: true }),
   completedToday: boolean("completed_today").default(false).notNull(),
+  lastCompletedAt: timestamp("last_completed_at", { withTimezone: true }),
+  streak: integer("streak").default(0).notNull(),
+  archivedAt: timestamp("archived_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true })
     .defaultNow()
     .notNull(),
@@ -83,6 +86,7 @@ export const questCompletions = pgTable("quest_completions", {
   completedAt: timestamp("completed_at", { withTimezone: true })
     .defaultNow()
     .notNull(),
+  revertedAt: timestamp("reverted_at", { withTimezone: true }),
 });
 
 export type User = typeof users.$inferSelect;

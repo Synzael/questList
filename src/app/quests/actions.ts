@@ -1,7 +1,7 @@
 "use server";
 
 import { currentUser } from "@clerk/nextjs/server";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, isNull } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 
 import {
@@ -13,8 +13,17 @@ import {
   type Quest,
 } from "@/db/schema";
 import { getDb } from "@/db";
-import { applyXp, getQuestRewards } from "@/lib/gamification";
-import { createQuestSchema, questIdSchema } from "@/lib/validations/quest";
+import {
+  applyDamage,
+  applyTotalXp,
+  getDailyMissDamage,
+  getQuestRewards,
+} from "@/lib/gamification";
+import {
+  createQuestSchema,
+  questIdSchema,
+  updateQuestSchema,
+} from "@/lib/validations/quest";
 
 export async function createQuest(formData: FormData) {
   const parsed = createQuestSchema.safeParse({
@@ -46,6 +55,40 @@ export async function createQuest(formData: FormData) {
   revalidatePath("/dashboard");
 }
 
+export async function updateQuest(formData: FormData) {
+  const parsed = updateQuestSchema.safeParse({
+    questId: formData.get("questId"),
+    title: formData.get("title"),
+    notes: formData.get("notes") || undefined,
+    type: formData.get("type"),
+    difficulty: formData.get("difficulty"),
+    dueDate: formData.get("dueDate") || undefined,
+  });
+
+  if (!parsed.success) {
+    throw new Error(
+      parsed.error.issues[0]?.message ?? "Check your quest details.",
+    );
+  }
+
+  const { userId } = await ensureQuestUser();
+  const db = getDb();
+
+  await db
+    .update(quests)
+    .set({
+      title: parsed.data.title,
+      notes: parsed.data.notes,
+      type: parsed.data.type,
+      difficulty: parsed.data.difficulty,
+      dueDate: parsed.data.dueDate,
+      updatedAt: new Date(),
+    })
+    .where(and(eq(quests.id, parsed.data.questId), eq(quests.userId, userId)));
+
+  revalidatePath("/dashboard");
+}
+
 export async function completeQuest(formData: FormData) {
   const parsed = questIdSchema.parse({
     questId: formData.get("questId"),
@@ -68,8 +111,8 @@ export async function completeQuest(formData: FormData) {
     return;
   }
 
+  const completedAt = new Date();
   const rewards = getQuestRewards(quest.difficulty);
-  const leveled = applyXp(character.level, character.xp, rewards.xp);
 
   await db.insert(questCompletions).values({
     questId: quest.id,
@@ -82,17 +125,109 @@ export async function completeQuest(formData: FormData) {
     .update(quests)
     .set({
       completedToday: true,
+      lastCompletedAt: completedAt,
+      streak: quest.streak + 1,
       updatedAt: new Date(),
       status: quest.type === "todo" ? "archived" : "active",
+      archivedAt: quest.type === "todo" ? completedAt : null,
     })
     .where(eq(quests.id, quest.id));
+
+  await recalculateCharacterRewards(userId, character);
+
+  revalidatePath("/dashboard");
+}
+
+export async function undoQuestCompletion(formData: FormData) {
+  const parsed = questIdSchema.parse({
+    questId: formData.get("questId"),
+  });
+
+  const { userId, character } = await ensureQuestUser();
+  const db = getDb();
+  const [quest] = await db
+    .select()
+    .from(quests)
+    .where(and(eq(quests.id, parsed.questId), eq(quests.userId, userId)))
+    .limit(1);
+
+  if (!quest) {
+    throw new Error("Quest not found.");
+  }
+
+  const [completion] = await db
+    .select()
+    .from(questCompletions)
+    .where(
+      and(
+        eq(questCompletions.questId, parsed.questId),
+        eq(questCompletions.userId, userId),
+        isNull(questCompletions.revertedAt),
+      ),
+    )
+    .orderBy(desc(questCompletions.completedAt))
+    .limit(1);
+
+  if (!completion) {
+    revalidatePath("/dashboard");
+    return;
+  }
+
+  await db
+    .update(questCompletions)
+    .set({ revertedAt: new Date() })
+    .where(eq(questCompletions.id, completion.id));
+
+  await db
+    .update(quests)
+    .set({
+      completedToday: false,
+      lastCompletedAt: null,
+      streak: Math.max(0, quest.streak - 1),
+      status: "active",
+      archivedAt: null,
+      updatedAt: new Date(),
+    })
+    .where(and(eq(quests.id, parsed.questId), eq(quests.userId, userId)));
+
+  await recalculateCharacterRewards(userId, character);
+  revalidatePath("/dashboard");
+}
+
+export async function resetDailyCompletions() {
+  const { userId, character } = await ensureQuestUser();
+  const db = getDb();
+  const activeDailies = await db
+    .select()
+    .from(quests)
+    .where(
+      and(
+        eq(quests.userId, userId),
+        eq(quests.status, "active"),
+        eq(quests.type, "daily"),
+      ),
+    );
+
+  const missedDailies = activeDailies.filter(
+    (quest) => !quest.completedToday,
+  ).length;
+  const damage = getDailyMissDamage(missedDailies);
+
+  await db
+    .update(quests)
+    .set({ completedToday: false, updatedAt: new Date() })
+    .where(
+      and(
+        eq(quests.userId, userId),
+        eq(quests.status, "active"),
+        eq(quests.type, "daily"),
+      ),
+    );
 
   await db
     .update(characters)
     .set({
-      level: leveled.level,
-      xp: leveled.xp,
-      gold: character.gold + rewards.gold,
+      health: applyDamage(character.health, damage),
       updatedAt: new Date(),
     })
     .where(eq(characters.userId, userId));
@@ -110,7 +245,7 @@ export async function archiveQuest(formData: FormData) {
 
   await db
     .update(quests)
-    .set({ status: "archived", updatedAt: new Date() })
+    .set({ status: "archived", archivedAt: new Date(), updatedAt: new Date() })
     .where(and(eq(quests.id, parsed.questId), eq(quests.userId, userId)));
 
   revalidatePath("/dashboard");
@@ -135,6 +270,42 @@ export async function getQuestBoard(userId: string) {
     character,
     quests: activeQuests,
   };
+}
+
+async function recalculateCharacterRewards(
+  userId: string,
+  character: Character,
+) {
+  const db = getDb();
+  const completions = await db
+    .select()
+    .from(questCompletions)
+    .where(
+      and(
+        eq(questCompletions.userId, userId),
+        isNull(questCompletions.revertedAt),
+      ),
+    );
+  const totalXp = completions.reduce(
+    (total, completion) => total + completion.xpAwarded,
+    0,
+  );
+  const gold = completions.reduce(
+    (total, completion) => total + completion.goldAwarded,
+    0,
+  );
+  const progress = applyTotalXp(totalXp);
+
+  await db
+    .update(characters)
+    .set({
+      level: progress.level,
+      xp: progress.xp,
+      gold,
+      health: character.health,
+      updatedAt: new Date(),
+    })
+    .where(eq(characters.userId, userId));
 }
 
 export async function getCurrentQuestBoard() {

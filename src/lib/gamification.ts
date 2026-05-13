@@ -44,3 +44,26 @@ export function applyXp(
     leveledUp: nextLevel > currentLevel,
   };
 }
+
+export function applyTotalXp(totalXp: number) {
+  let level = 1;
+  let remainingXp = Math.max(0, totalXp);
+
+  while (remainingXp >= getXpForLevel(level)) {
+    remainingXp -= getXpForLevel(level);
+    level += 1;
+  }
+
+  return {
+    level,
+    xp: remainingXp,
+  };
+}
+
+export function getDailyMissDamage(missedDailies: number) {
+  return Math.max(0, missedDailies) * 8;
+}
+
+export function applyDamage(currentHealth: number, damage: number) {
+  return Math.max(0, currentHealth - Math.max(0, damage));
+}

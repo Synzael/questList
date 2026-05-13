@@ -17,6 +17,10 @@ export const createQuestSchema = z.object({
     .pipe(z.date().nullable()),
 });
 
+export const updateQuestSchema = createQuestSchema.extend({
+  questId: z.string().uuid(),
+});
+
 export const questIdSchema = z.object({
   questId: z.string().uuid(),
 });
