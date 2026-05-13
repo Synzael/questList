@@ -5,6 +5,8 @@ import {
   applyTotalXp,
   applyXp,
   getDailyMissDamage,
+  getHabitClickRewards,
+  getHabitNegativeDamage,
   getQuestRewards,
   getXpForLevel,
 } from "./gamification";
@@ -42,5 +44,35 @@ describe("gamification", () => {
 
   it("clamps damage at zero health", () => {
     expect(applyDamage(10, 24)).toBe(0);
+  });
+});
+
+describe("habit click rewards", () => {
+  it("first click gives full reward", () => {
+    const first = getHabitClickRewards(0, "hard");
+    expect(first.xp).toBe(30);
+    expect(first.gold).toBe(10);
+  });
+
+  it("reward diminishes with each click", () => {
+    const first = getHabitClickRewards(0, "medium");
+    const tenth = getHabitClickRewards(9, "medium");
+    expect(tenth.xp).toBeLessThan(first.xp);
+  });
+
+  it("always awards at least 1 XP", () => {
+    const many = getHabitClickRewards(100, "trivial");
+    expect(many.xp).toBeGreaterThanOrEqual(1);
+  });
+
+  it("negative click deals diminishing damage", () => {
+    const firstDmg = getHabitNegativeDamage(0, "hard");
+    const tenthDmg = getHabitNegativeDamage(9, "hard");
+    expect(firstDmg).toBeGreaterThan(0);
+    expect(tenthDmg).toBeLessThan(firstDmg);
+  });
+
+  it("negative damage is at least 1", () => {
+    expect(getHabitNegativeDamage(100, "trivial")).toBeGreaterThanOrEqual(1);
   });
 });

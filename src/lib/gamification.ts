@@ -9,6 +9,7 @@ export const questDifficultySchema = z.enum([
 
 export type QuestDifficulty = z.infer<typeof questDifficultySchema>;
 
+// All game-balance constants live here — easy to tune without hunting through code.
 const difficultyRewards: Record<QuestDifficulty, { xp: number; gold: number }> =
   {
     trivial: { xp: 5, gold: 1 },
@@ -17,8 +18,38 @@ const difficultyRewards: Record<QuestDifficulty, { xp: number; gold: number }> =
     hard: { xp: 30, gold: 10 },
   };
 
+// Habit negative click deals this fraction of the base XP as HP damage.
+const HABIT_DAMAGE_FRACTION = 0.5;
+
 export function getQuestRewards(difficulty: QuestDifficulty) {
   return difficultyRewards[difficulty];
+}
+
+// Diminishing returns for habit clicks: 1 / (1 + ln(1 + clickCount))
+// First click: full reward. By the 10th click it's ~30% of base.
+function diminishingFactor(clickCount: number) {
+  return 1 / (1 + Math.log(1 + clickCount));
+}
+
+export function getHabitClickRewards(
+  todayClickCount: number,
+  difficulty: QuestDifficulty,
+): { xp: number; gold: number } {
+  const base = difficultyRewards[difficulty];
+  const factor = diminishingFactor(todayClickCount);
+  return {
+    xp: Math.max(1, Math.round(base.xp * factor)),
+    gold: Math.max(0, Math.round(base.gold * factor)),
+  };
+}
+
+export function getHabitNegativeDamage(
+  todayClickCount: number,
+  difficulty: QuestDifficulty,
+): number {
+  const base = difficultyRewards[difficulty].xp;
+  const factor = diminishingFactor(todayClickCount);
+  return Math.max(1, Math.round(base * HABIT_DAMAGE_FRACTION * factor));
 }
 
 export function getXpForLevel(level: number) {

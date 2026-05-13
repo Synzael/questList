@@ -20,6 +20,17 @@ export const createQuestSchema = z.object({
     .uuid()
     .optional()
     .or(z.literal("").transform(() => undefined)),
+  hasPositive: z.boolean().default(true),
+  hasNegative: z.boolean().default(false),
+  scheduleType: z.enum(["daily", "weekly", "every_n_days"]).default("daily"),
+  scheduleConfig: z
+    .object({
+      daysOfWeek: z.array(z.number().int().min(0).max(6)).optional(),
+      everyN: z.number().int().min(1).max(365).optional(),
+    })
+    .nullable()
+    .optional(),
+  tagIds: z.array(z.string().uuid()).default([]),
 });
 
 export const updateQuestSchema = createQuestSchema.extend({
@@ -32,3 +43,4 @@ export const questIdSchema = z.object({
 
 export type QuestType = z.infer<typeof questTypeSchema>;
 export type CreateQuestInput = z.infer<typeof createQuestSchema>;
+export type UpdateQuestInput = z.infer<typeof updateQuestSchema>;
